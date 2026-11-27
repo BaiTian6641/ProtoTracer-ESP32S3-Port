@@ -19,7 +19,8 @@ namespace OledCare
     inline void RequestWake() { wakeRequested.store(true, std::memory_order_relaxed); }
     inline void Activity(uint32_t now) { policy.Activity(now); }
 
-    inline void Configure(M5GFX* display, bool isOled, uint32_t now)
+    inline void Configure(M5GFX* display, bool isOled, uint32_t now,
+                          uint8_t activeContrast = 96, uint8_t dimContrast = 24)
     {
         screen = display;
         enabled = display && isOled;
@@ -27,7 +28,7 @@ namespace OledCare
         redraw = true;
         wakeRequested.store(false, std::memory_order_relaxed);
         frame = {};
-        policy.Begin(now);
+        policy.Begin(now, activeContrast, dimContrast);
     }
 
     inline void SetRegistration(bool registration, uint32_t now)

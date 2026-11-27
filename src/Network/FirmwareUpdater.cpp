@@ -1,4 +1,5 @@
 #include "FirmwareUpdater.h"
+#include "../Controls/StatusLed.h"
 
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
@@ -214,6 +215,7 @@ namespace
         }
 
         ShowStatus(display, String("Updating firmware\n") + manifest.version, true);
+        StatusLed::SetStateImmediate(StatusLed::State::FirmwareUpdating, millis());
 
         WiFiClient *stream = http.getStreamPtr();
         uint8_t buffer[1024];
@@ -271,6 +273,7 @@ namespace
                 break;
             }
 
+            StatusLed::Update(millis());
             delay(1);
         }
 
@@ -279,6 +282,7 @@ namespace
         if (failed || writtenTotal == 0 || (totalSize > 0 && writtenTotal != static_cast<size_t>(totalSize)))
         {
             Update.abort();
+            StatusLed::SetStateImmediate(StatusLed::State::Syncing, millis());
             ShowStatus(display, "Update download failed", verbose);
             return false;
         }
@@ -287,6 +291,7 @@ namespace
         {
             Serial.printf("[WARN] Update.end failed: %s\n", GetUpdateErrorString().c_str());
             Update.abort();
+            StatusLed::SetStateImmediate(StatusLed::State::Syncing, millis());
             ShowStatus(display, "Update finalize failed", verbose);
             return false;
         }
@@ -294,6 +299,7 @@ namespace
         if (!Update.isFinished())
         {
             Serial.println("[WARN] Update did not finish cleanly");
+            StatusLed::SetStateImmediate(StatusLed::State::Syncing, millis());
             ShowStatus(display, "Update incomplete", verbose);
             return false;
         }

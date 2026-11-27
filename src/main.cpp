@@ -75,6 +75,7 @@ M5GFX *display = nullptr;
 #include "Network/RemoteFileSync.h"
 #include "Network/UserConfigManager.h"
 #include "Controls/DeviceRegistrationScreen.h"
+#include "Controls/StatusLed.h"
 #include "Debug/SerialDebug.h"
 #include "Debug/BestEffortLog.h"
 
@@ -130,7 +131,7 @@ constexpr bool kVerboseStartup = false;
 #endif
 
 #ifndef PROTOTRACER_FW_VERSION
-#define PROTOTRACER_FW_VERSION "1.3.1"
+#define PROTOTRACER_FW_VERSION "1.3.3"
 #endif
 
 #ifndef PROTOTRACER_FW_MANIFEST
@@ -146,6 +147,7 @@ constexpr const char *kFirmwareManifest = PROTOTRACER_FW_MANIFEST;
 
 static uint32_t gOtaButtonDownAtMs = 0;
 static uint32_t gOtaButtonLastTriggerMs = 0;
+static bool gRuntimeOtaApActive = false;
 
 // ── Background download task (FreeRTOS) ──
 // Runs during early rendering frames so the display starts before all
@@ -399,7 +401,7 @@ namespace
     Serial.printf("[REGISTER] Waiting for assets: config=%u face=%u animation=%u\n",
                   unsigned(hasConfig), unsigned(hasFace), unsigned(hasAnimation));
     HoldRegistrationDisplay(true);
-    nowpixels.setBrightness(80);
+    StatusLed::SetStateImmediate(StatusLed::State::RegistrationError, millis());
     uint32_t lastCheck = millis();
     while (true)
     {
@@ -416,12 +418,8 @@ namespace
         // Resume with a fresh initialization only after every required file exists.
         if (configReady && faceReady && animationReady) ESP.restart();
       }
-      nowpixels.setPixelColor(0, nowpixels.Color(120, 0, 0));
-      nowpixels.show();
-      delay(250);
-      nowpixels.setPixelColor(0, 0);
-      nowpixels.show();
-      delay(450);
+      StatusLed::Update(millis());
+      delay(20);
       yield();
     }
   }
@@ -682,20 +680,23 @@ void setup()
   const bool hadLocalUserConfig = fsReady && LittleFS.exists(kUserConfigPath);
   Serial.printf("[REGISTER] Boot config=%u\n", unsigned(hadLocalUserConfig));
 
+  // Initialize onboard status LED early (outside if (display) so headless boards work too).
+  StatusLed::Begin(&nowpixels, millis());
+
   if (display)
   {
     // Color depth: 1-bit monochrome for GLASS/OLED, color for UnitLCD
     display->setColorDepth(gColoredPreview ? 16 : 1);
     display->setEpdMode(epd_mode_t::epd_fastest);
     display->setRotation(1);
-    display->setBrightness(gDisplayType == DisplayType::UnitOLED ? 255 : 45);
-    OledCare::Configure(display, gDisplayType == DisplayType::UnitOLED ||
-                                 gDisplayType == DisplayType::GLASS2, millis());
+    const bool isUnitOled = (gDisplayType == DisplayType::UnitOLED);
+    const bool isOled = isUnitOled || (gDisplayType == DisplayType::GLASS2);
+    display->setBrightness(isUnitOled ? 255 : 45);
+    OledCare::Configure(display, isOled, millis(),
+                        isUnitOled ? 255 : 96,
+                        isUnitOled ? 255 : 24);
     OledCare::Poll(millis());
 
-    nowpixels.begin();
-    nowpixels.clear();
-    nowpixels.show();
     delay(100);
 
     display->setFont(&fonts::efontCN_12);
@@ -764,20 +765,8 @@ void setup()
 
     if ((!faceExists || !animExists) && !LittleFS.exists(markerPath))
     {
-      // Blink red/blue a few times so factory staff can see firmware ran.
-      nowpixels.setBrightness(150);
-      const uint32_t red = nowpixels.Color(255, 0, 0);
-      const uint32_t blue = nowpixels.Color(0, 0, 255);
-      const int cycles = 6;
-      for (int i = 0; i < cycles; ++i)
-      {
-        nowpixels.setPixelColor(0, (i % 2 == 0) ? red : blue);
-        nowpixels.show();
-        delay(300);
-        yield(); // Feed watchdog during factory indicator blink
-      }
-      nowpixels.setPixelColor(0, 0);
-      nowpixels.show();
+      // Blink red/blue at full brightness so factory staff can see firmware ran.
+      StatusLed::RunFactoryBlink(millis());
 
       File m = LittleFS.open(markerPath, "w");
       if (m)
@@ -785,7 +774,6 @@ void setup()
         m.print("1");
         m.close();
       }
-      nowpixels.setBrightness(45);
       delay(200);
     }
   }
@@ -802,6 +790,7 @@ void setup()
 
   if (digitalRead(OTA_BTN) == LOW)
   {
+    StatusLed::SetStateImmediate(StatusLed::State::OtaPortal, millis());
     EnsureControllerInitialized();
 #ifdef TASESP32S3
     if (virtualDisp) {
@@ -868,8 +857,7 @@ void setup()
     {
       if (digitalRead(OTA_BTN) == LOW) OledCare::Activity(millis());
       RefreshRegistrationDisplay();
-      nowpixels.setPixelColor(0, nowpixels.Color(0, 140, 170));
-      nowpixels.show();
+      StatusLed::Update(millis());
 #if defined(USING_ELEGANTOTA_PRO) || defined(USING_ELEGANTOTA)
       ElegantOTA.loop();
 #else
@@ -912,6 +900,7 @@ void setup()
 
   if (networkAvailable)
   {
+    StatusLed::SetStateImmediate(StatusLed::State::Syncing, millis());
     // Read cache
     String cachedName;
     {
@@ -1062,6 +1051,7 @@ void setup()
       HaltStartupOfflineFailure(localConfigExists, localFaceExists, localAnimExists);
     }
 
+    StatusLed::SetStateImmediate(StatusLed::State::Booting, millis());
     gStartupPhase = StartupPhase::WifiTeardown;
     if (startupDisplay) {
       startupDisplay->println(TXT("Network unavailable", "网络不可用"));
@@ -1222,6 +1212,8 @@ void setup()
     HaltStartupOfflineFailure(configReady, faceReady, animationReady);
   if (gRegistrationDisplayHeld) HoldRegistrationDisplay(false);
   Serial.println("[REGISTER] Assets ready; starting renderer");
+  if (gStartupPhase != StartupPhase::Downloading)
+    StatusLed::SetStateImmediate(StatusLed::State::Booting, millis());
 
   // Always update these from config regardless of network availability
   user_name = userConfig.username.c_str();
@@ -1506,6 +1498,7 @@ void loop()
     {
       WiFi.mode(WIFI_AP);
       WiFi.softAP(userConfig.ota_ssid.c_str(), userConfig.ota_password.c_str());
+      gRuntimeOtaApActive = true;
     }
     Serial.println("");
   }
@@ -1588,6 +1581,7 @@ void loop()
     {
       WiFi.mode(WIFI_AP);
       WiFi.softAP(userConfig.ota_ssid.c_str(), userConfig.ota_password.c_str());
+      gRuntimeOtaApActive = true;
     }
   }
   float ratio = (float)(millis() % 5000) / 5000.0f;
@@ -1618,6 +1612,21 @@ void loop()
 #ifdef PRINTINFO
   const uint32_t displayStartUs = micros();
 #endif
+  // Update onboard status LED (default: full-brightness solid Green in Ready state).
+  StatusLed::SetButtonHeld(otaPressed);
+  StatusLed::SetMediaActive(MediaService::Active());
+  if (gRuntimeOtaApActive)
+    StatusLed::SetState(StatusLed::State::OtaPortal);
+  else if (gStartupPhase == StartupPhase::Downloading)
+    StatusLed::SetState(StatusLed::State::Syncing);
+  else if (gStartupPhase != StartupPhase::Running)
+    StatusLed::SetState(StatusLed::State::Booting);
+  else if (!controller.IsDisplayReady())
+    StatusLed::SetState(StatusLed::State::DisplayError);
+  else
+    StatusLed::SetState(StatusLed::State::Ready);
+  StatusLed::Update(now);
+
   controller.Display();
 #ifdef PRINTINFO
   displayTotalUs += micros() - displayStartUs;

@@ -2,6 +2,7 @@
 
 #include "RemoteFileSync.h"
 #include "../Controls/DeviceRegistrationScreen.h"
+#include "../Controls/StatusLed.h"
 
 #include <ArduinoJson.h>
 #include <LittleFS.h>
@@ -150,6 +151,7 @@ namespace
             return false;
         }
 
+        StatusLed::SetStateImmediate(StatusLed::State::WifiConnecting, millis());
         WiFi.mode(WIFI_STA);
         WiFi.begin(ssid.c_str(), password.c_str());
 
@@ -172,6 +174,7 @@ namespace
                 }
             }
 
+            StatusLed::Update(millis());
             delay(100);
         }
 
@@ -275,6 +278,7 @@ namespace
         g_netWizardPortalPassword = portalPassword;
 
         ConfigureNetWizardDisplayCallbacks(wizard);
+        StatusLed::SetStateImmediate(StatusLed::State::WifiPortal, millis());
         ShowNetWizardDisplay(TXT("Starting WiFi setup", "正在启动WiFi设置"));
 
         Serial.printf("[INFO] Starting NetWizard setup portal SSID=%s IP=%s\n",
@@ -305,6 +309,7 @@ namespace
                     if (digitalRead(OTA_BTN) == LOW) OledCare::Activity(now);
 #endif
                     OledCare::Poll(now);
+                    StatusLed::Update(now);
                     if (OledCare::TakeRedraw() && !g_netWizardRegistrationDeviceId.isEmpty())
                         ShowDeviceRegistrationScreen(display, g_netWizardRegistrationDeviceId,
                                                       g_netWizardPortalPassword);
@@ -697,6 +702,7 @@ bool ConnectWifiWithNetWizard(UserConfig &config, AsyncWebServer &server, unsign
     uint32_t lastUiMs = 0;
     bool pressed = false;
 
+    StatusLed::SetStateImmediate(StatusLed::State::WifiConnecting, millis());
     while ((millis() - waitStartMs) < pressWindowMs && !pressed)
     {
         if (digitalRead(OTA_BTN) == LOW) //14
@@ -721,6 +727,7 @@ bool ConnectWifiWithNetWizard(UserConfig &config, AsyncWebServer &server, unsign
             }
         }
 
+        StatusLed::Update(millis());
         delay(50);
     }
 

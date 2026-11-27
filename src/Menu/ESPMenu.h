@@ -65,6 +65,7 @@ extern ProtoRGBColor* volatile gHudColors;
 #include "../Flash/Icons/Icons.h"
 #include "../Network/UserConfigManager.h"
 #include "../Controls/OledCare.h"
+#include "../Controls/StatusLed.h"
 #include "../Media/MediaService.h"
 
 #define DEMO_MODE 0
@@ -87,7 +88,6 @@ extern ProtoRGBColor* volatile gHudColors;
 
 #define WIFI_CHANNEL 1
 // M5UnitOLED display(48, 47, 400000, 2); // SDA, SCL, FREQ
-extern Adafruit_NeoPixel nowpixels;
 
 #ifdef NEW_GESTURE
 RevEng_PAJ7620 PAJ7620_sensor = RevEng_PAJ7620();
@@ -678,7 +678,11 @@ namespace
         }
 
         const String op = doc["op"] | String("");
-        if (op.startsWith("media.")) return MediaService::Submit(doc);
+        if (op.startsWith("media.")) {
+            const bool ok = MediaService::Submit(doc);
+            if (ok) StatusLed::TriggerEvent(StatusLed::Event::CommandAck);
+            return ok;
+        }
         OledCare::RequestWake();
         Serial.printf("BLE JSON op received: %s bytes=%u\n", op.c_str(), static_cast<unsigned>(rxValue.size()));
         if (op == "config.get" || op == "pair.discover" || op == "pair.info")
@@ -737,6 +741,7 @@ namespace
             {
                 fanSpeed = static_cast<uint8_t>(constrain(doc["fan_speed"].as<int>(), 0, 255));
                 Serial.printf("BLE JSON control field fan_speed=%u\n", static_cast<unsigned>(fanSpeed));
+                StatusLed::TriggerEvent(StatusLed::Event::CommandAck);
                 handledControl = true;
             }
 
@@ -853,6 +858,8 @@ namespace
             portENTER_CRITICAL(&gBleFlagMux);
             bleDeviceConnected = true;
             OledCare::RequestWake();
+            StatusLed::SetBleConnected(true);
+            StatusLed::TriggerEvent(StatusLed::Event::BleConnected);
             portEXIT_CRITICAL(&gBleFlagMux);
             bleRxJsonBuffer = String("");
             ClearQueuedLegacyCommands();
@@ -865,6 +872,8 @@ namespace
             portENTER_CRITICAL(&gBleFlagMux);
             bleDeviceConnected = false;
             OledCare::RequestWake();
+            StatusLed::SetBleConnected(false);
+            StatusLed::TriggerEvent(StatusLed::Event::BleDisconnected);
             portEXIT_CRITICAL(&gBleFlagMux);
             bleRxJsonBuffer = String("");
             ClearQueuedLegacyCommands();
@@ -1022,6 +1031,7 @@ private:
                 sLastReinitMs = nowMs;
                 sConsecutiveErrors = 0;
                 Serial.println("[I2C] PAJ7620 re-init after sustained read errors");
+                StatusLed::TriggerEvent(StatusLed::Event::SensorWarning);
                 GestureBusRecovery(); // hard-reset the bus driver before re-init
                 if (PAJ7620_sensor.begin(gGestureWire))
                 {
@@ -1102,6 +1112,7 @@ private:
                 boopCurrentHigh = true;
                 boopPulsePending = true;
                 boopLastPulseMs = now;
+                StatusLed::TriggerEvent(StatusLed::Event::Boop);
 #if BOOP_DEBUG_LOG
                 Serial.printf("[BOOP] pulse! prox=%u on=%.1f\n",
                               static_cast<unsigned>(proximity), onThreshold);
@@ -1226,6 +1237,7 @@ private:
             if (confirm == 255 && voiceenable != tempvalue)
             {
                 voiceenable = tempvalue;
+                StatusLed::TriggerEvent(voiceenable == 1 ? StatusLed::Event::VoiceOn : StatusLed::Event::VoiceOff);
                 if (!OledCare::enabled) {
                     const int16_t s = gColoredPreview ? 2 : 1;
                     display->fillRect(65 * s, 50 * s, 60 * s, 12 * s, TFT_BLACK);
@@ -1383,8 +1395,6 @@ public:
         // InitESPNow();
         //nowpixels.begin();
         // esp_now_register_recv_cb(OnDataRecv);
-        nowpixels.clear();
-        nowpixels.setPixelColor(0, nowpixels.Color(50, 50, 50));
         #ifndef VERBOSE_STARTUP 
         display->progressBar(14,50,100,8,25);
         #endif
@@ -1643,6 +1653,7 @@ public:
                 static_cast<unsigned>(tempHue),
                 static_cast<unsigned>(voiceenable));
             consumedQueuedCommand = true;
+            StatusLed::TriggerEvent(StatusLed::Event::CommandAck);
         }
         if (!consumedQueuedCommand)
         {
@@ -1652,95 +1663,7 @@ public:
             ApplyLegacyCommand(raw_data);
         }
 
-        /*
-        data_type 0 -> facialexpression
-        data_type 1 -> brightness
-        data_type 2 -> voiceDetection enable/disable
-        data_type 3 -> display mode
-        data_type 4 -> hue shift
-        */
-
-        if (data_type == 0)
-        {
-            // display->drawString("Set facial expression", 0, 0);
-            if (tempvalue == 0)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(0, 100, 0)); // Green
-                // display->drawString("Default", 55, 12);
-            }
-            else if (tempvalue == 1)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(100, 0, 0)); // Red
-                // display->drawString("Angry", 55, 12);
-            }
-            else if (tempvalue == 2)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(120, 60, 0)); // Orange
-                // display->drawString("Doubt", 55, 12);
-            }
-            else if (tempvalue == 3)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(5, 140, 120)); // Cyan
-                // display->drawString("Frown", 55, 12);
-            }
-            else if (tempvalue == 4)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(100, 0, 100)); // Purple
-                // display->drawString("Heart", 55, 12);
-            }
-            else if (tempvalue == 5)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(0, 0, 100)); // Blue
-                // display->drawString("Sad", 55, 12);
-            }
-            else if (tempvalue == 6)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(226, 213, 70)); // Blue
-                // display->drawString("Surprised", 55, 12);
-            }
-            else if (tempvalue == 7)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(0, 213, 70)); // Blue
-                // display->drawString("Happy", 55, 12);
-            }
-            else
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(100, 100, 2)); // Yellow
-                // display->drawString("OwO", 55, 12);
-            }
-        }
-        else if (data_type == 1)
-        {
-            // display->drawString("Set brightness", 0, 0);
-            nowpixels.setPixelColor(0, nowpixels.Color(tempvalue, tempvalue, tempvalue));
-            // display->drawNumber(tempvalue, 72, 24);
-        }
-        else if (data_type == 2)
-        {
-            // display->drawString("Set Lipsync", 0, 0);
-            if (tempvalue == 1)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(20, 20, 40)); // Green
-            }
-            else
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(40, 20, 20)); // Yellow
-            }
-        }
-        else if (data_type == 3)
-        {
-            // display->drawString("Enter WiFi Display", 0, 0);
-            if (tempvalue == 1)
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(00, 120, 40));
-                // display->drawString("Accept", 0, 48);
-            }
-            else
-            {
-                nowpixels.setPixelColor(0, nowpixels.Color(120, 40, 0));
-                // display->drawString("Cancel", 0, 48);
-            }
-        }
+        // Status LED is driven by StatusLed (src/Controls/StatusLed.h) from main.cpp.
 
         if (bright >= 120)
         {
@@ -1810,7 +1733,7 @@ public:
             display->display();
             display->endWrite();
         }
-        nowpixels.show();
+        StatusLed::SetBleConnected(bleDeviceConnected);
     }
 
     static bool GetMouthState()

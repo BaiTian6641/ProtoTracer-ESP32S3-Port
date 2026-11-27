@@ -29,6 +29,7 @@
 #include "../Screenspace/VerticalBlur.h"
 #include "../Screenspace/AntiAliasingEffect.h"
 #include "../Menu/ESPMenu.h"
+#include "../Controls/StatusLed.h"
 #include "../Network/UserConfigManager.h"
 #include "../Network/AnimationDownloader.h"
 
@@ -96,6 +97,8 @@ private:
         bool show_mouth = true;
         bool eye_shape = true;
         int16_t brightness = -1; // per-animation brightness override (0-255); -1 = follow menu/user default
+        bool hasLedColor = false;
+        statusled::Rgb ledColor{0, 255, 0};
         SceneEffectConfig sceneEffect;
         std::vector<InterpolationConfig> interpolation;
         std::vector<std::pair<String, float>> animParameters;
@@ -171,7 +174,7 @@ private:
     struct AutoLinkSpec
     {
         String name;
-        uint16_t frames = 12;
+        uint16_t frames = 24;
         float basis = 0.0f;
         float goal = 1.0f;
     };
@@ -684,7 +687,7 @@ private:
         }
     }
 
-    void AutoLinkMorphs(uint16_t frames = 10, float basis = 0.0f, float goal = 1.0f)
+    void AutoLinkMorphs(uint16_t frames = 24, float basis = 0.0f, float goal = 1.0f)
     {
         if (!(jsonFaceLoaded && jsonFace.Loaded()))
         {
@@ -1236,6 +1239,17 @@ private:
             cfg.brightness = constrain(cfg.brightness, 0, 255);
         }
 
+        if (obj.containsKey("led_color") && obj["led_color"].is<JsonObject>())
+        {
+            JsonObject lc = obj["led_color"].as<JsonObject>();
+            cfg.ledColor = statusled::Rgb{
+                static_cast<uint8_t>(constrain(lc["R"] | 0, 0, 255)),
+                static_cast<uint8_t>(constrain(lc["G"] | 255, 0, 255)),
+                static_cast<uint8_t>(constrain(lc["B"] | 0, 0, 255))
+            };
+            cfg.hasLedColor = true;
+        }
+
         if (obj.containsKey("scene_effect"))
         {
             JsonObject effect = obj["scene_effect"].as<JsonObject>();
@@ -1275,6 +1289,8 @@ private:
             Serial.printf("[BOOP] Expression '%s' not found in expressions map\n", name.c_str());
             return;
         }
+
+        StatusLed::SetExpressionColor(target->ledColor);
 
         if (target->reset)
         {
@@ -1482,7 +1498,7 @@ private:
                 JsonObject obj = v.as<JsonObject>();
                 AutoLinkSpec spec;
                 spec.name = obj["name"] | String("");
-                spec.frames = obj["frames"] | 12;
+                spec.frames = obj["frames"] | 24;
                 spec.basis = obj["basis"] | 0.0f;
                 spec.goal = obj["goal"] | 1.0f;
                 if (spec.name.length() > 0)
@@ -1561,6 +1577,10 @@ private:
                 }
                 else
                 {
+                    if (!cfg.hasLedColor)
+                    {
+                        cfg.ledColor = statusled::ExpressionColor(name.c_str(), static_cast<uint8_t>(expressions.size()));
+                    }
                     expressions.push_back({name, cfg});
                     expressionOrder.push_back(name);
                 }

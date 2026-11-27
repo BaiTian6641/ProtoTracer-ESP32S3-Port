@@ -375,6 +375,14 @@ public:
         Initialize();
     }
 
+    bool IsDisplayReady() const override {
+#if PANEL_CHAIN > 1
+        return dma_display != nullptr && virtualDisp != nullptr;
+#else
+        return dma_display != nullptr;
+#endif
+    }
+
     void Display() override {
         if (!dma_display) return;
 #if PANEL_CHAIN > 1

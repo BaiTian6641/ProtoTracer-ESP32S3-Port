@@ -96,6 +96,7 @@ public:
     virtual void Initialize() = 0;
     virtual void Display() = 0;
     virtual void ResetDisplayDriver() {}
+    virtual bool IsDisplayReady() const { return true; }
 
     float GetRenderTime(){
         return renderTime;

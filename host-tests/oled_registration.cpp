@@ -4,6 +4,7 @@
 #include <iomanip>
 #include <sstream>
 #include "../src/Controls/DeviceRegistrationScreen.h"
+#include "../src/Controls/StatusLedPolicy.h"
 
 int main()
 {
@@ -43,6 +44,110 @@ int main()
     const auto sleepWrites = panel.sleepWrites;
     OledCare::Poll(300000);
     assert(panel.commands.size() == writes && panel.sleepWrites == sleepWrites);
+
+    // UnitOLED full-brightness policy: contrast stays 255 while awake, still sleeps at 5 min and wakes to 255.
+    OledCare::Configure(&panel, true, 0, 255, 255);
+    OledCare::Poll(0);
+    assert(panel.commands.size() >= 2 &&
+           panel.commands[panel.commands.size() - 2] == 0x81 &&
+           panel.commands[panel.commands.size() - 1] == 255);
+    const auto unitOledWrites = panel.commands.size();
+    OledCare::Poll(60000);
+    assert(!panel.asleep && panel.commands.size() == unitOledWrites); // no dim-down write at 60s
+    OledCare::Poll(300000);
+    assert(panel.asleep);
+    OledCare::RequestWake();
+    OledCare::Poll(300001);
+    assert(!panel.asleep &&
+           panel.commands[panel.commands.size() - 2] == 0x81 &&
+           panel.commands[panel.commands.size() - 1] == 255);
+
+    // StatusLedPolicy: full-brightness default green, startup/error states, events, priority, rollover.
+    {
+        using namespace statusled;
+        Policy led;
+        led.Begin(1000);
+        assert((led.Evaluate(1000) == Rgb{255, 255, 255})); // Booting: solid white
+
+        // Every blinking/breathing state starts visibly bright at elapsed == 0.
+        for (State s : {State::WifiConnecting, State::WifiPortal, State::Syncing,
+                        State::FirmwareUpdating, State::OtaPortal,
+                        State::RegistrationError, State::DisplayError})
+        {
+            led.SetState(s, 2000);
+            const Rgb c0 = led.Evaluate(2000);
+            assert(c0.r > 0 || c0.g > 0 || c0.b > 0);
+        }
+
+        // Default Ready state is full-brightness solid Green.
+        led.SetState(State::Ready, 5000);
+        assert((led.Evaluate(5000) == Rgb{0, 255, 0}));
+        assert((led.Evaluate(9000) == Rgb{0, 255, 0}));
+
+        // BLE connected keeps Green baseline with periodic Blue blip at 3300..3499ms.
+        led.SetBleConnected(true);
+        assert((led.Evaluate(5000) == Rgb{0, 255, 0}));
+        assert((led.Evaluate(8350) == Rgb{0, 140, 255}));
+        assert((led.Evaluate(8550) == Rgb{0, 255, 0}));
+
+        // Media active uses Violet blip over Green baseline.
+        led.SetMediaActive(true);
+        assert((led.Evaluate(8350) == Rgb{180, 0, 255}));
+        led.SetMediaActive(false);
+        led.SetBleConnected(false);
+
+        // Event flash + priority (VoiceOff > CommandAck) + return to Green.
+        led.TriggerEvent(Event::VoiceOff, 10000);
+        led.TriggerEvent(Event::CommandAck, 10010); // lower priority ignored while VoiceOff active
+        assert((led.Evaluate(10050) == Rgb{255, 120, 0}));
+        assert((led.Evaluate(10300) == Rgb{0, 255, 0})); // expired -> back to Green
+
+        // Boop flash -> return to Green.
+        led.TriggerEvent(Event::Boop, 11000);
+        assert((led.Evaluate(11050) == Rgb{255, 235, 120}));
+        assert((led.Evaluate(11300) == Rgb{0, 255, 0}));
+
+        // Button hold shows Magenta in Ready, but never masks DisplayError.
+        led.SetButtonHeld(true);
+        assert((led.Evaluate(12000) == Rgb{255, 0, 255}));
+        led.SetState(State::DisplayError, 12000);
+        assert((led.Evaluate(12000) == Rgb{255, 0, 0}));
+        assert((led.Evaluate(12150) == Rgb{0, 0, 0})); // off gap between double-blink pulses
+        assert((led.Evaluate(12260) == Rgb{255, 0, 0})); // second pulse
+        led.SetButtonHeld(false);
+
+        // Rollover safety across UINT32_MAX.
+        led.SetState(State::Ready, 0xFFFFFFF0u);
+        led.TriggerEvent(Event::Boop, 0xFFFFFFF0u);
+        assert((led.Evaluate(0x00000020u) == Rgb{255, 235, 120}));
+        assert((led.Evaluate(0x00000200u) == Rgb{0, 255, 0}));
+
+        // Expression -> LED color mapping (Default stays Green, semantic colors + fallback).
+        assert((ExpressionColor("Default", 0) == Rgb{0, 255, 0}));
+        assert((ExpressionColor("DefaultHideMouth", 1) == Rgb{0, 255, 0}));
+        assert((ExpressionColor("Angry", 7) == Rgb{255, 0, 0}));
+        assert((ExpressionColor("Heart", 2) == Rgb{255, 0, 140}));
+        assert((ExpressionColor("Sad", 8) == Rgb{0, 80, 255}));
+        assert((ExpressionColor("Happy", 6) == Rgb{255, 220, 0}));
+        assert((ExpressionColor("Surprised", 9) == Rgb{255, 130, 0}));
+        assert((ExpressionColor("UwU", 4) == Rgb{170, 0, 255}));
+        assert((ExpressionColor("Zzz", 11) == Rgb{70, 40, 255}));
+        assert((ExpressionColor("CustomFaceX", 0) == Rgb{0, 255, 0}));
+        assert((ExpressionColor("CustomFaceX", 3) != Rgb{0, 255, 0}));
+
+        // Expression color drives Ready steady glow; BLE/Media blips auto-contrast.
+        led.SetState(State::Booting, 19999);
+        led.SetState(State::Ready, 20000);
+        led.SetReadyColor(ExpressionColor("Angry", 7));
+        assert((led.Evaluate(20000) == Rgb{255, 0, 0}));
+        led.SetReadyColor(ExpressionColor("Sad", 8));
+        led.SetBleConnected(true);
+        assert((led.Evaluate(20000) == Rgb{0, 80, 255}));
+        assert((led.Evaluate(23350) == Rgb{160, 240, 255})); // contrasting light blue-cyan blip
+        led.SetReadyColor(ExpressionColor("UwU", 4));
+        led.SetMediaActive(true);
+        assert((led.Evaluate(23350) == Rgb{255, 255, 255})); // contrasting white blip over violet
+    }
 
     assert(lgfx_qrcode_getBufferSize(2) <= 128);
     OledCare::Configure(&panel, true, 0);

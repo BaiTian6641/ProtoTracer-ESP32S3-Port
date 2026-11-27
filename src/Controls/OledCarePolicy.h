@@ -17,9 +17,11 @@ namespace oledcare
     class Policy
     {
     public:
-        void Begin(uint32_t now)
+        void Begin(uint32_t now, uint8_t activeContrast = 96, uint8_t dimContrast = 24)
         {
             registration = false;
+            normalActiveContrast = activeContrast;
+            normalDimContrast = dimContrast;
             lastActivity = shiftEpoch = now;
         }
 
@@ -49,7 +51,7 @@ namespace oledcare
             }
             else
             {
-                frame.contrast = idle < 60000 ? 96 : 24;
+                frame.contrast = idle < 60000 ? normalActiveContrast : normalDimContrast;
                 frame.asleep = idle >= 300000;
                 frame.x = phase % 3;
                 frame.y = (phase / 3) % 2;
@@ -60,6 +62,8 @@ namespace oledcare
     private:
         uint32_t lastActivity = 0;
         uint32_t shiftEpoch = 0;
+        uint8_t normalActiveContrast = 96;
+        uint8_t normalDimContrast = 24;
         bool registration = false;
     };
 }
