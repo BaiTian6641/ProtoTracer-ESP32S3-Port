@@ -76,6 +76,7 @@ M5GFX *display = nullptr;
 #include "Network/UserConfigManager.h"
 #include "Controls/DeviceRegistrationScreen.h"
 #include "Controls/StatusLed.h"
+#include "Controls/ChainMouthBridge.h"
 #include "Debug/SerialDebug.h"
 #include "Debug/BestEffortLog.h"
 
@@ -682,6 +683,10 @@ void setup()
 
   // Initialize onboard status LED early (outside if (display) so headless boards work too).
   StatusLed::Begin(&nowpixels, millis());
+#ifdef TASESP32S3
+  // Probe GPIO38(RX)/GPIO39(TX) for optional M5Stack Chain RGB (U218) front-mouth matrices.
+  ChainMouthBridge::DetectAndBegin(gDisplayType != DisplayType::UnitOLED);
+#endif
 
   if (display)
   {
@@ -1447,6 +1452,9 @@ void loop()
       gBgDownloadTask = nullptr;
     }
     gStartupPhase = StartupPhase::Running;
+#ifdef TASESP32S3
+    ChainMouthBridge::StartTask();
+#endif
     // ── One-time pipeline health diagnostic ──
     {
       const char* mode = gPipelineActive ? "DUAL-CORE" : "SINGLE-CORE";
@@ -1628,6 +1636,16 @@ void loop()
   StatusLed::Update(now);
 
   controller.Display();
+#ifdef TASESP32S3
+  if (ChainMouthBridge::IsDetected()) {
+    ProtoRGBColor *colors = controller.GetCameras()[0]->GetPixelGroup()->GetColors();
+    if (colors) {
+      ChainMouthBridge::SubmitFrame(reinterpret_cast<const uint8_t *>(colors),
+                                    animation.GetBrightness(),
+                                    MediaService::Active());
+    }
+  }
+#endif
 #ifdef PRINTINFO
   displayTotalUs += micros() - displayStartUs;
 #endif

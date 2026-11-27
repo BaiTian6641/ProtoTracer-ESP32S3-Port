@@ -5,6 +5,7 @@
 #include <sstream>
 #include "../src/Controls/DeviceRegistrationScreen.h"
 #include "../src/Controls/StatusLedPolicy.h"
+#include "../src/Controls/ChainMouthPolicy.h"
 
 int main()
 {
@@ -147,6 +148,74 @@ int main()
         led.SetReadyColor(ExpressionColor("UwU", 4));
         led.SetMediaActive(true);
         assert((led.Evaluate(23350) == Rgb{255, 255, 255})); // contrasting white blip over violet
+    }
+
+    // ChainMouthPolicy: M5Stack U218 UART framing, brightness mapping, and 8x16 front-mouth bridge.
+    {
+        using namespace chainmouth;
+        uint8_t pkt[160] = {};
+
+        // Heartbeat packet exact bytes: AA 55 03 00 FF FD FC 55 AA
+        const size_t hbLen = BuildPacket(kBroadcastId, kCmdHeartbeat, nullptr, 0, pkt, sizeof(pkt));
+        assert(hbLen == 9);
+        assert(pkt[0] == 0xAA && pkt[1] == 0x55 && pkt[2] == 0x03 && pkt[3] == 0x00);
+        assert(pkt[4] == 0xFF && pkt[5] == 0xFD && pkt[6] == 0xFC && pkt[7] == 0x55 && pkt[8] == 0xAA);
+        assert(ValidatePacket(pkt, hbLen));
+        pkt[6] ^= 0x01; // corrupt CRC
+        assert(!ValidatePacket(pkt, hbLen));
+
+        // 64-pixel RGB565 buffer packet (128B payload -> 137B total)
+        uint8_t payload[128] = {};
+        payload[0] = 0xE0; payload[1] = 0x07; // 0x07E0 green LE
+        const size_t bufLen = BuildPacket(1, kCmdRgbSetDisplayBuf, payload, sizeof(payload), pkt, sizeof(pkt));
+        assert(bufLen == 137);
+        assert(pkt[2] == 0x83 && pkt[3] == 0x00); // cmdSize = 128 + 3 = 131
+        assert(ValidatePacket(pkt, bufLen));
+
+        // RGB565 and brightness scaling (full 0..100%)
+        assert(ToRgb565(255, 0, 0) == 0xF800);
+        assert(ToRgb565(0, 255, 0) == 0x07E0);
+        assert(ToRgb565(0, 0, 255) == 0x001F);
+        assert(MapBrightnessToPercent(0, 100) == 0);
+        assert(MapBrightnessToPercent(128, 100) == 50);
+        assert(MapBrightnessToPercent(255, 100) == 100);
+
+        // Synthetic 64x32 HUB75 buffer: mouth ends at frontX=48 (gy=6 tip, gy=4 edge), nose at gy=15.
+        static uint8_t hub75[64 * 32 * 3];
+        std::memset(hub75, 0, sizeof(hub75));
+        auto setPx = [](int gx, int gy, uint8_t r, uint8_t g, uint8_t b) {
+            uint8_t *p = hub75 + (gy * 64 + gx) * 3;
+            p[0] = r; p[1] = g; p[2] = b;
+        };
+        setPx(48, 6, 0, 255, 255); // snout tip (c=3 -> center cols 3,4)
+        setPx(45, 4, 0, 200, 255); // front-left mouth edge (c=1 -> bridges cols 1..6)
+        setPx(43, 3, 0, 180, 255); // lower lip edge (c=0 -> bridges full cols 0..7)
+        setPx(47, 15, 255, 0, 0);  // nose tip on top U218 row 0
+
+        uint16_t top[64], bottom[64];
+        BuildBridgeFrames(hub75, false, 0, top, bottom);
+        // gy=15 -> oy=0 -> top[0*8 + col]: c=2..3 -> cols 2,3,4,5 lit red
+        assert(top[0 * 8 + 3] == ToRgb565(255, 0, 0) && top[0 * 8 + 4] == ToRgb565(255, 0, 0));
+        assert(top[0 * 8 + 0] == 0);
+        // gy=6 -> oy=9 -> bottom[1*8 + col]: cols 3,4 lit cyan, cols 0..2 dark
+        assert(bottom[1 * 8 + 3] == ToRgb565(0, 255, 255) && bottom[1 * 8 + 4] == ToRgb565(0, 255, 255));
+        assert(bottom[1 * 8 + 0] == 0);
+        // gy=3 -> oy=12 -> bottom[4*8 + col]: full width cols 0..7 bridged symmetrically
+        for (int col = 0; col < 8; ++col) assert(bottom[4 * 8 + col] == ToRgb565(0, 180, 255));
+
+        // Hidden mouth (all mouth rows gy=0..12 black) -> both U218 matrices cleared.
+        std::memset(hub75, 0, sizeof(hub75));
+        setPx(47, 15, 255, 0, 0); // nose only, no mouth
+        BuildBridgeFrames(hub75, false, 0, top, bottom);
+        for (int i = 0; i < 64; ++i) assert(top[i] == 0 && bottom[i] == 0);
+
+        // Media mode mirrors exact front 4 columns (x=60..63) without smearing.
+        std::memset(hub75, 0, sizeof(hub75));
+        setPx(60, 0, 255, 0, 0);   // c=0 -> cols 0 and 7 on bottom row 7
+        setPx(63, 15, 0, 255, 0);  // c=3 -> cols 3 and 4 on top row 0
+        BuildBridgeFrames(hub75, true, 0, top, bottom);
+        assert(bottom[7 * 8 + 0] == 0xF800 && bottom[7 * 8 + 7] == 0xF800 && bottom[7 * 8 + 3] == 0);
+        assert(top[0 * 8 + 3] == 0x07E0 && top[0 * 8 + 4] == 0x07E0 && top[0 * 8 + 0] == 0);
     }
 
     assert(lgfx_qrcode_getBufferSize(2) <= 128);
