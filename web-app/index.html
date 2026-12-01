@@ -92,20 +92,23 @@
       <div class="card">
         <div class="card-header">
           <h3 data-i18n="ctrl.hue">Color Hue Shift</h3>
-          <span id="hueValue" class="badge">0°</span>
+          <div class="hue-header-controls">
+            <button type="button" id="btnHueReset" class="btn secondary small hue-reset-btn hidden" data-i18n="ctrl.hueReset">Reset</button>
+            <span id="hueValue" class="badge">0°</span>
+          </div>
         </div>
         <div class="slider-container">
           <input type="range" id="hueSlider" min="0" max="360" value="0" class="slider hue-slider" />
         </div>
         <div class="hue-presets">
-          <button class="hue-btn" data-hue="0" style="background:#ff4444"></button>
-          <button class="hue-btn" data-hue="30" style="background:#ff8844"></button>
-          <button class="hue-btn" data-hue="60" style="background:#ffdd44"></button>
-          <button class="hue-btn" data-hue="120" style="background:#44ff44"></button>
-          <button class="hue-btn" data-hue="180" style="background:#44ddff"></button>
-          <button class="hue-btn" data-hue="240" style="background:#4444ff"></button>
-          <button class="hue-btn" data-hue="280" style="background:#aa44ff"></button>
-          <button class="hue-btn" data-hue="320" style="background:#ff44aa"></button>
+          <button type="button" class="hue-btn" data-hue="0" aria-label="0°" style="background:hsl(0, 100%, 60%); color:hsl(0, 100%, 60%)"></button>
+          <button type="button" class="hue-btn" data-hue="30" aria-label="30°" style="background:hsl(30, 100%, 60%); color:hsl(30, 100%, 60%)"></button>
+          <button type="button" class="hue-btn" data-hue="60" aria-label="60°" style="background:hsl(60, 100%, 60%); color:hsl(60, 100%, 60%)"></button>
+          <button type="button" class="hue-btn" data-hue="120" aria-label="120°" style="background:hsl(120, 100%, 60%); color:hsl(120, 100%, 60%)"></button>
+          <button type="button" class="hue-btn" data-hue="180" aria-label="180°" style="background:hsl(180, 100%, 60%); color:hsl(180, 100%, 60%)"></button>
+          <button type="button" class="hue-btn" data-hue="240" aria-label="240°" style="background:hsl(240, 100%, 60%); color:hsl(240, 100%, 60%)"></button>
+          <button type="button" class="hue-btn" data-hue="280" aria-label="280°" style="background:hsl(280, 100%, 60%); color:hsl(280, 100%, 60%)"></button>
+          <button type="button" class="hue-btn" data-hue="320" aria-label="320°" style="background:hsl(320, 100%, 60%); color:hsl(320, 100%, 60%)"></button>
         </div>
       </div>
 

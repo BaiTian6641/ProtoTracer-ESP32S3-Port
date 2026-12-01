@@ -32,6 +32,7 @@
     brightnessValue:  $('#brightnessValue'),
     hueSlider:        $('#hueSlider'),
     hueValue:         $('#hueValue'),
+    btnHueReset:      $('#btnHueReset'),
     voiceToggle:      $('#voiceToggle'),
     displayModeToggle:$('#displayModeToggle'),
     btnPing:          $('#btnPing'),
@@ -48,8 +49,11 @@
     currentExpression: 0,
     brightness:        105,
     hue:               0.0,
-    baseColor:         null, // { r, g, b, hue } from manifest visual.red/green/blue; null = legacy firmware
+    lastHueShift:      0.0,   // raw firmware hue_shift in [0, 360)
+    baseColor:         null,  // { r, g, b, hue, isGray, shiftCache } from manifest visual.red/green/blue
     hueEchoReceived:   false, // true once a control.state hue_shift echo has arrived this session
+    isDraggingHue:     false,
+    pendingHueWrites:  0,
     voiceEnabled:      true,
     displayMode:       0,
     connected:         false,
@@ -61,6 +65,7 @@
     updateLangToggleLabel();
     checkBLESupport();
     updateHueBadge();
+    updateHuePresets();
 
     // BLE events
     ProtoTracerBLE.on('status',       onStatusChange);
@@ -77,8 +82,14 @@
     dom.btnManualConnect.addEventListener('click', onManualConnectClick);
     dom.brightnessSlider.addEventListener('input', onBrightnessInput);
     dom.brightnessSlider.addEventListener('change', onBrightnessChange);
+    dom.hueSlider.addEventListener('pointerdown', () => { state.isDraggingHue = true; });
+    window.addEventListener('pointerup', () => { state.isDraggingHue = false; });
+    window.addEventListener('pointercancel', () => { state.isDraggingHue = false; });
     dom.hueSlider.addEventListener('input', onHueInput);
     dom.hueSlider.addEventListener('change', onHueChange);
+    if (dom.btnHueReset) {
+      dom.btnHueReset.addEventListener('click', onHueResetClick);
+    }
     dom.voiceToggle.addEventListener('change', onVoiceToggle);
     dom.displayModeToggle.addEventListener('change', onDisplayModeToggle);
     dom.btnPing.addEventListener('click', onPingClick);
@@ -90,9 +101,9 @@
     // Hue preset buttons
     $$('.hue-btn').forEach(btn => {
       btn.addEventListener('click', () => {
-        const hue = parseInt(btn.dataset.hue, 10);
-        dom.hueSlider.value = hue;
-        onHueChange();
+        const target = parseInt(btn.dataset.hue, 10);
+        dom.hueSlider.value = target;
+        applyTargetHue(target);
       });
     });
 
@@ -149,7 +160,27 @@
     }
   }
 
+  function resetSessionState() {
+    state.expressions = [];
+    state.currentExpression = 0;
+    state.hue = 0.0;
+    state.lastHueShift = 0.0;
+    state.baseColor = null;
+    state.hueEchoReceived = false;
+    state.isDraggingHue = false;
+    state.pendingHueWrites = 0;
+    dom.hueSlider.value = 0;
+    dom.hueValue.textContent = '0\u00B0';
+    if (dom.btnHueReset) {
+      dom.btnHueReset.classList.add('hidden');
+      dom.btnHueReset.style.removeProperty('--base-color');
+    }
+    updateHueBadge();
+    updateHuePresets();
+  }
+
   function onConnected(data) {
+    resetSessionState();
     state.connected = true;
     dom.deviceName.textContent = data.name || 'ProtoTracer';
     dom.deviceName.parentElement.classList.remove('hidden');
@@ -161,6 +192,7 @@
 
   function onDisconnected(data) {
     state.connected = false;
+    resetSessionState();
     dom.deviceName.parentElement.classList.add('hidden');
     dom.controlPanel.classList.add('hidden');
     dom.connectPanel.classList.remove('hidden');
@@ -194,22 +226,40 @@
 
     // Device base color: hue controls become TARGET hue relative to this base.
     if (Number.isFinite(visual.red) && Number.isFinite(visual.green) && Number.isFinite(visual.blue)) {
-      const r = Math.min(255, Math.max(0, visual.red));
-      const g = Math.min(255, Math.max(0, visual.green));
-      const b = Math.min(255, Math.max(0, visual.blue));
-      state.baseColor = { r: r, g: g, b: b, hue: rgbToHueDeg(r, g, b) };
+      const r = Math.round(Math.min(255, Math.max(0, visual.red)));
+      const g = Math.round(Math.min(255, Math.max(0, visual.green)));
+      const b = Math.round(Math.min(255, Math.max(0, visual.blue)));
+      const isGray = (r === g && g === b);
+      state.baseColor = { r: r, g: g, b: b, hue: rgbToHueDeg(r, g, b), isGray: isGray, shiftCache: Object.create(null) };
       addLog('info', I18N.t('log.baseColor', { r: r, g: g, b: b, h: Math.round(state.baseColor.hue) }));
+      if (dom.btnHueReset) {
+        dom.btnHueReset.style.setProperty('--base-color', 'rgb(' + r + ', ' + g + ', ' + b + ')');
+        dom.btnHueReset.classList.remove('hidden');
+      }
       if (!state.hueEchoReceived) {
         // Firmware hue shift boots at 0 (not persisted), so the face currently shows
         // the base color: point the wheel/badge at it until the first echo says otherwise.
+        state.lastHueShift = 0.0;
         state.hue = norm360(state.baseColor.hue);
-        dom.hueSlider.value = Math.round(state.hue);
-        dom.hueValue.textContent = Math.round(state.hue) + '\u00B0';
+        const rounded = Math.round(state.hue) % 360;
+        dom.hueSlider.value = rounded;
+        dom.hueValue.textContent = rounded + '\u00B0';
+      } else {
+        // Manifest refreshed mid-session: re-project active shift through the base color.
+        state.hue = targetHueFromShift(state.baseColor, state.lastHueShift);
+        const rounded = Math.round(state.hue) % 360;
+        dom.hueSlider.value = rounded;
+        dom.hueValue.textContent = rounded + '\u00B0';
       }
     } else {
       state.baseColor = null; // older firmware: no base color, raw hue_shift semantics
+      if (dom.btnHueReset) {
+        dom.btnHueReset.classList.add('hidden');
+        dom.btnHueReset.style.removeProperty('--base-color');
+      }
     }
     updateHueBadge(); // refresh tint only; never resend anything to the device
+    updateHuePresets();
   }
 
   function onControlState(msg) {
@@ -228,13 +278,21 @@
       dom.displayModeToggle.checked = msg.display_mode !== 0;
     }
     if (msg.hue_shift !== undefined) {
-      // Echo S is the RAW shift; show the target hue it produces (S + base hue).
+      // Echo S is the RAW firmware shift; project it through the exact firmware
+      // HueShift transform to display the actual color rendered on the face.
       state.hueEchoReceived = true;
-      const displayed = state.baseColor ? norm360(msg.hue_shift + state.baseColor.hue) : msg.hue_shift;
-      state.hue = displayed;
-      dom.hueSlider.value = Math.round(displayed);
-      dom.hueValue.textContent = Math.round(displayed) + '\u00B0';
-      updateHueBadge();
+      const qShift = quantizeFwHueShift(msg.hue_shift);
+      const isStaleIntermediateEcho = state.pendingHueWrites > 0 && Math.abs(qShift - state.lastHueShift) > 0.001;
+      if (!state.isDraggingHue && !isStaleIntermediateEcho) {
+        state.lastHueShift = qShift;
+        const displayed = targetHueFromShift(state.baseColor, qShift);
+        state.hue = displayed;
+        const rounded = Math.round(displayed) % 360;
+        dom.hueSlider.value = rounded;
+        dom.hueValue.textContent = rounded + '\u00B0';
+        updateHueBadge();
+        updateHuePresets();
+      }
     }
 
     highlightExpression(state.currentExpression);
@@ -308,10 +366,15 @@
     }
   }
 
-  // --- Hue helpers (target hue relative to device base color) ---
+  // --- Hue helpers (target hue inverted against unmodified firmware HueShift) ---
 
   function norm360(x) {
     return ((x % 360) + 360) % 360;
+  }
+
+  function angularDistDeg(a, b) {
+    const d = Math.abs(norm360(a) - norm360(b));
+    return Math.min(d, 360 - d);
   }
 
   // Standard RGB->HSV hue in degrees (0-360). Grayscale input returns 0.
@@ -353,45 +416,180 @@
     return { r: Math.round((r + m) * 255), g: Math.round((g + m) * 255), b: Math.round((b + m) * 255) };
   }
 
-  // Tint the hue badge with the effective color of the displayed target hue.
+  // Matches ESPMenu.h:735 & 1264: int(hue * 8.0f) clamped to [0, 65535], divided by 8.0f.
+  function quantizeFwHueShift(shiftDeg) {
+    const wrapped = norm360(Number(shiftDeg) || 0);
+    const encoded = Math.min(65535, Math.max(0, Math.trunc(Math.fround(wrapped) * 8)));
+    return encoded / 8;
+  }
+
+  // Exact float32 replica of unmodified firmware ProtoRGBColor::HueShift (RGBColor.h:75-86)
+  // and Quaternion::RotateVector (Quaternion.h:75-89), including 0.5f vector scale,
+  // unnormalized X/Y/Z projection term, [0, 255] clamp, and uint8 truncation.
+  function fwHueShiftRgb(r, g, b, hueDeg) {
+    const f = Math.fround;
+    const MPI = f(3.14159265358979323846);
+    const EPS = f(0.001);
+    const hueRad = f(f(f(hueDeg) * MPI) / f(180));
+    const half = f(hueRad / f(2));
+    const W = f(Math.cos(half));
+    const hueRat = f(f(0.5) * f(Math.sin(half)));
+    const X = hueRat, Y = hueRat, Z = hueRat;
+    if (Math.abs(f(W - f(1))) < EPS && Math.abs(X) < EPS) {
+      return { r: r, g: g, b: b };
+    }
+    const norm = f(Math.sqrt(f(f(f(f(W * W) + f(X * X)) + f(Y * Y)) + f(Z * Z))));
+    const inv = f(f(1) / norm);
+    const qW = f(W * inv), qX = f(X * inv), qY = f(Y * inv), qZ = f(Z * inv);
+    const s2 = f(qW * f(2));
+    const vr = f(r), vg = f(g), vb = f(b);
+    const dPUV = f(f(f(f(qX * vr) + f(qY * vg)) + f(qZ * vb)) * f(2));
+    const dPUU = f(f(qW * qW) - f(f(f(qX * qX) + f(qY * qY)) + f(qZ * qZ)));
+    const ox = f(f(f(X * dPUV) + f(vr * dPUU)) + f(f(f(qY * vb) - f(qZ * vg)) * s2));
+    const oy = f(f(f(Y * dPUV) + f(vg * dPUU)) + f(f(f(qZ * vr) - f(qX * vb)) * s2));
+    const oz = f(f(f(Z * dPUV) + f(vb * dPUU)) + f(f(f(qX * vg) - f(qY * vr)) * s2));
+    return {
+      r: Math.trunc(Math.min(255, Math.max(0, ox))),
+      g: Math.trunc(Math.min(255, Math.max(0, oy))),
+      b: Math.trunc(Math.min(255, Math.max(0, oz))),
+    };
+  }
+
+  // Solve for the firmware-quantized hue_shift (1/8 deg step) whose actual rendered
+  // RGB output on unmodified firmware lands closest to targetHue (deg).
+  function computeHueShiftForTarget(baseColor, targetHue) {
+    const target = norm360(targetHue);
+    if (!baseColor || (baseColor.r === baseColor.g && baseColor.g === baseColor.b)) {
+      return Math.round(target) % 360;
+    }
+    let bestShift = 0;
+    let bestErr = Infinity;
+    let bestChroma = -1;
+    for (let k = 0; k < 2880; k++) {
+      const s = k / 8;
+      const out = fwHueShiftRgb(baseColor.r, baseColor.g, baseColor.b, s);
+      const chroma = Math.max(out.r, out.g, out.b) - Math.min(out.r, out.g, out.b);
+      if (chroma === 0) continue;
+      const err = angularDistDeg(rgbToHueDeg(out.r, out.g, out.b), target);
+      if (err < bestErr - 1e-6 || (Math.abs(err - bestErr) <= 1e-6 && chroma > bestChroma)) {
+        bestErr = err;
+        bestShift = s;
+        bestChroma = chroma;
+      }
+    }
+    return bestShift;
+  }
+
+  // Project a raw firmware hue_shift echo back to the actual displayed hue on the face.
+  function targetHueFromShift(baseColor, shiftDeg) {
+    const qShift = quantizeFwHueShift(shiftDeg);
+    if (!baseColor || (baseColor.r === baseColor.g && baseColor.g === baseColor.b)) {
+      return qShift;
+    }
+    const out = fwHueShiftRgb(baseColor.r, baseColor.g, baseColor.b, qShift);
+    if (out.r === out.g && out.g === out.b) {
+      return norm360(qShift + baseColor.hue);
+    }
+    return rgbToHueDeg(out.r, out.g, out.b);
+  }
+
+  function getShiftForTarget(baseColor, targetHue) {
+    const target = norm360(targetHue);
+    if (!baseColor || baseColor.isGray) {
+      return Math.round(target) % 360;
+    }
+    const key = Number.isInteger(target) ? target : null;
+    if (key !== null && baseColor.shiftCache && baseColor.shiftCache[key] !== undefined) {
+      return baseColor.shiftCache[key];
+    }
+    const shift = computeHueShiftForTarget(baseColor, target);
+    if (key !== null && baseColor.shiftCache) {
+      baseColor.shiftCache[key] = shift;
+    }
+    return shift;
+  }
+
+  // Tint the hue badge and slider thumb with the effective rendered color.
   // Display-only: never sends anything to the device.
   function updateHueBadge() {
     const displayed = norm360(Number(state.hue) || 0);
     let rgb;
-    if (state.baseColor) {
-      const hsl = rgbToHsl(state.baseColor.r, state.baseColor.g, state.baseColor.b);
-      rgb = hslToRgb(displayed, hsl.s / 100, hsl.l / 100);
+    if (state.baseColor && !state.baseColor.isGray) {
+      rgb = fwHueShiftRgb(state.baseColor.r, state.baseColor.g, state.baseColor.b, state.lastHueShift);
+    } else if (state.baseColor && state.baseColor.isGray) {
+      rgb = { r: state.baseColor.r, g: state.baseColor.g, b: state.baseColor.b };
     } else {
       rgb = hslToRgb(displayed, 1, 0.5);
     }
+    const cssRgb = 'rgb(' + rgb.r + ', ' + rgb.g + ', ' + rgb.b + ')';
     const luma = 0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b;
-    dom.hueValue.style.background = 'rgb(' + rgb.r + ', ' + rgb.g + ', ' + rgb.b + ')';
+    dom.hueValue.style.background = cssRgb;
     dom.hueValue.style.color = luma > 128 ? '#000' : '#fff';
+    if (dom.hueSlider) {
+      dom.hueSlider.style.setProperty('--hue-thumb-color', cssRgb);
+    }
+  }
+
+  function updateHuePresets() {
+    const current = norm360(Number(state.hue) || 0);
+    $$('.hue-btn').forEach(btn => {
+      const presetHue = parseFloat(btn.dataset.hue);
+      const active = Number.isFinite(presetHue) && angularDistDeg(presetHue, current) <= 1.5;
+      btn.classList.toggle('active', active);
+    });
   }
 
   function onHueInput() {
-    dom.hueValue.textContent = dom.hueSlider.value + '\u00B0';
+    const target = norm360(parseInt(dom.hueSlider.value, 10));
+    state.hue = target;
+    state.lastHueShift = getShiftForTarget(state.baseColor, target);
+    dom.hueValue.textContent = (Math.round(target) % 360) + '\u00B0';
+    updateHueBadge();
+    updateHuePresets();
+  }
+
+  async function sendHueShift(shift) {
+    if (!state.connected) return;
+    state.pendingHueWrites += 1;
+    try {
+      await ProtoTracerBLE.controlSet({ hue_shift: shift });
+    } catch (e) {
+      addLog('error', I18N.t('err.hue', { msg: e.message }));
+    } finally {
+      state.pendingHueWrites = Math.max(0, state.pendingHueWrites - 1);
+    }
+  }
+
+  async function applyTargetHue(rawTarget) {
+    const target = norm360(rawTarget);
+    const rounded = Math.round(target) % 360;
+    const shift = getShiftForTarget(state.baseColor, target);
+    state.hue = target;
+    state.lastHueShift = shift;
+    dom.hueSlider.value = rounded;
+    dom.hueValue.textContent = rounded + '\u00B0';
+    updateHueBadge();
+    updateHuePresets();
+    await sendHueShift(shift);
   }
 
   async function onHueChange() {
+    state.isDraggingHue = false;
     const target = parseInt(dom.hueSlider.value, 10); // slider value = TARGET hue
-    state.hue = target;
-    dom.hueValue.textContent = target + '\u00B0';
+    await applyTargetHue(target);
+  }
+
+  async function onHueResetClick() {
+    if (!state.baseColor) return;
+    state.isDraggingHue = false;
+    state.lastHueShift = 0.0;
+    state.hue = norm360(state.baseColor.hue);
+    const rounded = Math.round(state.hue) % 360;
+    dom.hueSlider.value = rounded;
+    dom.hueValue.textContent = rounded + '\u00B0';
     updateHueBadge();
-
-    $$('.hue-btn').forEach(b => b.classList.remove('active'));
-    const preset = document.querySelector('.hue-btn[data-hue="' + target + '"]');
-    if (preset) preset.classList.add('active');
-
-    if (state.connected) {
-      // Firmware hue_shift is an ABSOLUTE rotation of the base color: send (T - B).
-      const shift = state.baseColor ? Math.round(norm360(target - state.baseColor.hue)) : target;
-      try {
-        await ProtoTracerBLE.controlSet({ hue_shift: shift });
-      } catch (e) {
-        addLog('error', I18N.t('err.hue', { msg: e.message }));
-      }
-    }
+    updateHuePresets();
+    await sendHueShift(0);
   }
 
   async function onVoiceToggle() {
@@ -464,7 +662,6 @@
   }
 
   function selectExpression(index) {
-    if (index === state.currentExpression) return;
     state.currentExpression = index;
     highlightExpression(index);
 

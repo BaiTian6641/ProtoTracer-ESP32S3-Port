@@ -147,24 +147,24 @@ All three must be present and finite; each is clamped to 0–255. From them the 
 
 ### Relative hue computation
 
-- On user selection of target hue **T** (slider release or preset tap), the app sends `control.set` with `hue_shift = (T − B) mod 360`, normalized into [0, 360).
-- A `control.state` echo replies with the **raw** `hue_shift` value **S** that was applied; the UI displays the resulting target hue `(S + B) mod 360` on the slider and badge.
+- The firmware's `ProtoRGBColor::HueShift` rotates RGB vectors via a non-unit quaternion (`0.5 * sin(θ/2)`) and quantizes `hue_shift` to `1/8°` steps (`int(hue * 8) / 8`), which makes the resulting hue curve non-linear (up to ~16° off from a naive `T − B` subtraction).
+- On user selection of target hue **T** (slider release or preset tap), the app inverts the exact firmware transform (`fwHueShiftRgb`) over its `1/8°` grid (`computeHueShiftForTarget`) so the actual RGB rendered on unmodified firmware lands within ≤ 0.5° of **T**.
+- Clicking **Reset** sends `hue_shift = 0` directly to restore the device's exact configured base color without rotation or clamping.
+- A `control.state` echo replies with the **raw** `hue_shift` value **S**; the UI projects **S** back through `fwHueShiftRgb` (`targetHueFromShift`) to display the exact rendered hue and tints both the degree badge and slider thumb with that RGB.
 
 ### Connect-time display
 
-The firmware's hue shift is not persisted (it boots at 0) and the manifest does not carry the current shift, so on manifest receipt — until the first `control.state` hue echo arrives — the wheel thumb and badge are initialized to the **base hue**, i.e. the color the face is actually showing after boot. The first echo (or any hue interaction) takes over from there.
+The firmware's hue shift is not persisted (it boots at 0) and the manifest does not carry the current shift, so on connect/disconnect the app resets session hue state and on manifest receipt initializes the slider, badge, and presets to the **base hue** until the first `control.state` echo arrives.
 
 ### Legacy fallback
 
-If the manifest contains no `visual.red/green/blue` (older firmware), the base hue is unknown (`baseColor = null`): the slider value is sent as-is and echoes are displayed as-is, matching the original behavior.
-
-The badge next to the slider is tinted with an approximation of the effective color — `hsl(displayed target hue, base saturation%, base lightness%)` derived from the base RGB, or fully saturated (`100%, 50%`) when the base color is unknown.
+If the manifest contains no `visual.red/green/blue` (older firmware), the base hue is unknown (`baseColor = null`): the slider value is sent as-is (wrapped to `[0, 360)`) and echoes are displayed as-is, matching the original behavior.
 
 ### Regression test
 
-`hue-math.test.cjs` extracts the hue helpers from `js/app.js` and asserts the RGB→hue math, the `(T − B) mod 360` send formula, and the echo round-trip. Run it with `node hue-math.test.cjs` after touching the hue logic.
+`hue-math.test.cjs` extracts the hue helpers from `js/app.js` and verifies RGB→hue math, exact firmware-inversion round-trips across 0..359°, preset swatch alignment, and session/UI state transitions (drag preview, Reset, disconnect/reconnect, expression re-click). Run with `node web-app/hue-math.test.cjs`.
 
-`fw-rotation-sim.test.cjs` replays the firmware's exact `ProtoRGBColor::HueShift` (normalized quaternion == Rodrigues rotation about the gray axis, constrain + uint8 truncation) against the app-side send formula, proving each swatch tap lands on the swatch hue on-device (~1° for typical user colors, ≤8.2° for pure primary bases — an inherent RGB-rotation vs HSV-hue property, not an app bug). Run with `node fw-rotation-sim.test.cjs`.
+`fw-rotation-sim.test.cjs` replays the unmodified firmware's exact float32 `ProtoRGBColor::HueShift` + `Quaternion::RotateVector` + `1/8°` quantization against `computeHueShiftForTarget()`, proving all preset taps land within < 1° of the selected hue across diverse base colors (down from up to 15.7° with naive `T − B`). Run with `node web-app/fw-rotation-sim.test.cjs`.
 
 ## Compatibility Notes
 

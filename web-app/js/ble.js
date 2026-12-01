@@ -326,6 +326,7 @@ const ProtoTracerBLE = (() => {
   function resetState() {
     rejectMedia();
     connected = false;
+    cachedManifest = null;
     // device is intentionally preserved — the browser owns its lifecycle
     // and we may need it for reconnection without re-scanning.
     server = null;
@@ -497,6 +498,7 @@ const ProtoTracerBLE = (() => {
     // Clean up characteristic references but do NOT null `device` here —
     // it is still owned by the browser and may be reused for reconnection.
     connected = false;
+    cachedManifest = null;
     server = null;
     service = null;
     clearCharacteristicRefs();
